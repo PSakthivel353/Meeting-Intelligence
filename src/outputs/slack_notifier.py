@@ -1,0 +1,173 @@
+# src/outputs/slack_notifier.py
+"""
+Sends meeting commitment summaries and pre-meeting briefings to Slack
+via Incoming Webhooks.
+
+Two main functions:
+  - post_meeting_summary(): called after processing a new meeting
+  - post_pre_meeting_brief(): call before a meeting starts (scheduled or manual)
+"""
+
+import json
+from datetime import datetime, timezone
+from typing import Optional
+
+from slack_sdk.webhook import WebhookClient
+from slack_sdk.errors import SlackApiError
+
+from src.utils.config import CONFIG
+from src.utils.logger import get_logger
+from src.graph.store import GraphStore
+
+logger = get_logger(__name__)
+
+
+def _get_client() -> Optional[WebhookClient]:
+    """Return Slack webhook client, or None if Slack is disabled."""
+    if not CONFIG["slack"]["enabled"]:
+        logger.debug("Slack notifications disabled in config.")
+        return None
+    webhook_url = CONFIG["slack"]["webhook_url"]
+    if not webhook_url or "YOUR" in webhook_url:
+        logger.warning("Slack webhook URL not configured.")
+        return None
+    return WebhookClient(webhook_url)
+
+
+def post_meeting_summary(
+    meeting_title: str,
+    meeting_id: str,
+    store: GraphStore,
+    resolved_items: list[dict],
+) -> bool:
+    """
+    Posts a summary to Slack after a meeting is processed.
+    Shows new open commitments and what was resolved.
+
+    Returns True if message sent successfully, False otherwise.
+    """
+    client = _get_client()
+    if not client:
+        return False
+
+    new_commitments = store.get_commitments_for_meeting(meeting_id)
+    open_items = [c for c in new_commitments if c["status"] == "open"]
+    person_summary = store.get_person_summary()
+
+    # Build Slack Block Kit message
+    blocks = [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": f"📋 Meeting Summary: {meeting_title}"},
+        },
+        {
+            "type": "context",
+            "elements": [
+                {"type": "mrkdwn", "text": f"Processed at {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC"}
+            ],
+        },
+        {"type": "divider"},
+    ]
+
+    # New commitments section
+    if open_items:
+        commitment_lines = "\n".join(
+            f"• *{c['owner']}*: {c['text']}"
+            + (f" _(by {c['deadline']})_" if c.get("deadline") else "")
+            for c in open_items[:10]  # cap at 10 to avoid Slack message size limits
+        )
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"*New Commitments ({len(open_items)})*\n{commitment_lines}"},
+        })
+    else:
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "_No new commitments extracted._"},
+        })
+
+    # Resolved items section
+    if resolved_items:
+        resolved_lines = "\n".join(
+            f"✅ *{r['owner']}*: {r['text']}" for r in resolved_items[:5]
+        )
+        blocks.append({"type": "divider"})
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"*Resolved This Meeting ({len(resolved_items)})*\n{resolved_lines}"},
+        })
+
+    try:
+        response = client.send(blocks=blocks)
+        if response.status_code == 200:
+            logger.info("Meeting summary posted to Slack.")
+            return True
+        else:
+            logger.error(f"Slack post failed: {response.status_code} {response.body}")
+            return False
+    except SlackApiError as e:
+        logger.error(f"Slack API error: {e}")
+        return False
+
+
+def post_pre_meeting_brief(
+    upcoming_meeting_title: str,
+    store: GraphStore,
+    owner_filter: Optional[str] = None,
+) -> bool:
+    """
+    Posts a pre-meeting briefing listing all currently open commitments.
+    Call this before a meeting starts. Optionally filter by owner.
+
+    Returns True if message sent successfully.
+    """
+    client = _get_client()
+    if not client:
+        return False
+
+    open_items = store.get_open_commitments(owner=owner_filter)
+
+    blocks = [
+        {
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": f"⏰ Pre-meeting brief: {upcoming_meeting_title}",
+            },
+        },
+        {"type": "divider"},
+    ]
+
+    if not open_items:
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "✨ *No open commitments.* You're all caught up!"},
+        })
+    else:
+        lines = "\n".join(
+            f"• *{c['owner']}*: {c['text']}"
+            + (f" _(due: {c['deadline']})_" if c.get("deadline") else "")
+            for c in open_items[:15]
+        )
+        blocks.append({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*{len(open_items)} open items to address:*\n{lines}",
+            },
+        })
+
+    blocks.append({
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": "Generated by Meeting Intelligence Layer"}],
+    })
+
+    try:
+        response = client.send(blocks=blocks)
+        success = response.status_code == 200
+        if success:
+            logger.info("Pre-meeting brief posted to Slack.")
+        return success
+    except SlackApiError as e:
+        logger.error(f"Slack API error: {e}")
+        return False

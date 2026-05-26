@@ -1,0 +1,38 @@
+# config/settings.example.yaml
+# Copy this to config/settings.yaml and fill in your values
+
+groq:
+  api_key: "Your API KEY here"
+  model: "llama3-8b-8192"
+
+slack:
+  webhook_url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  enabled: false
+
+whisper:
+  model_size: "base"          # tiny | base | small | medium | large
+  language: "en"
+
+diarization:
+  enabled: false              # requires HuggingFace token
+  hf_token: "your_hf_token_here"
+  num_speakers: null          # null = auto-detect
+
+embeddings:
+  model: "all-MiniLM-L6-v2"
+  resolution_threshold: 0.72  # cosine similarity threshold to mark resolved
+
+graph:
+  backend: "networkx"         # "networkx" (default) or "neo4j"
+  neo4j_uri: "bolt://localhost:7687"
+  neo4j_user: "neo4j"
+  neo4j_password: "password"
+  persist_path: "data/graph.pkl"
+
+extraction:
+  confidence_threshold: 0.55  # below this = weak commitment, shown separately
+  max_retries: 3
+
+logging:
+  level: "INFO"
+  file: "logs/app.log"
